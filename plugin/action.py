@@ -20,7 +20,7 @@ from qt.core import QIcon, QMenu, QPixmap, QToolButton
 
 from .api import (
     DEFAULT_API_BASE_URL,
-    MAX_BATCH_SIZE,
+    MAX_UPLOADS_PER_HOUR,
     SHELF_LABELS,
     SHELF_OPTIONS,
     VALID_SHELVES,
@@ -204,17 +204,11 @@ def run_upload_job(
             if log is not None:
                 log.error(f'Auth error for book {book_id}: {exc.message}')
         except ReadwiseRateLimitError as exc:
-            wait_hint = (
-                f' Retry after {int(exc.retry_after)} seconds.'
-                if exc.retry_after is not None
-                else ''
-            )
-            msg = f'{exc.message}{wait_hint}'.strip()
             entry['status'] = 'failed'
-            entry['error'] = msg
-            halt_reason = f'Readwise rate limit reached: {msg}'
+            entry['error'] = exc.message
+            halt_reason = f'Readwise rate limit reached: {exc.message}'
             if log is not None:
-                log.error(f'Rate limited for book {book_id}: {msg}')
+                log.error(f'Rate limited for book {book_id}: {exc.message}')
         except (ExportError, ReadwiseUploadError, ReadwiseAPIError) as exc:
             entry['status'] = 'failed'
             entry['error'] = getattr(exc, 'message', None) or str(exc)
@@ -369,12 +363,12 @@ class ReadwiseAction(InterfaceAction):
             if not token:
                 return
 
-        if len(book_ids) > MAX_BATCH_SIZE:
+        if len(book_ids) > MAX_UPLOADS_PER_HOUR:
             proceed = question_dialog(
                 self.gui,
                 'Readwise Hourly Upload Limit',
                 f'You selected {len(book_ids)} books, but Readwise limits uploads to '
-                f'{MAX_BATCH_SIZE} EPUBs per hour.\n\n'
+                f'{MAX_UPLOADS_PER_HOUR} EPUBs per hour.\n\n'
                 'Books beyond the hourly quota may fail with a rate-limit error. Continue anyway?',
             )
             if not proceed:

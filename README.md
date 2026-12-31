@@ -49,7 +49,7 @@ Open the plugin dropdown menu (**Send to Readwise -> Configure...**) or configur
 ## Readwise API Limits
 
 - Maximum EPUB size: **500 MB** per file.
-- Upload quota: Readwise allows up to **10 EPUB uploads per hour**. Selecting more than 10 books at once shows a confirmation warning.
+- Upload quota: Readwise allows up to **120 EPUB uploads per hour**. Selecting more than 120 books at once shows a confirmation warning.
 
 ## Running Tests
 

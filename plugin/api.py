@@ -14,6 +14,8 @@ from typing import Callable, Iterable
 DEFAULT_API_BASE_URL = 'https://readwise.io/books/api/v1'
 MAX_EPUB_SIZE_BYTES = 500_000_000
 MAX_BATCH_SIZE = 10
+MAX_UPLOADS_PER_HOUR = 120
+MAX_IDS_PER_REQUEST = 100
 
 VALID_SHELVES = (
     'want_to_read',
@@ -128,6 +130,8 @@ def _parse_error_response(status: int, body: bytes, headers) -> ReadwiseAPIError
     if text:
         try:
             payload = json.loads(text)
+            if isinstance(payload, dict) and isinstance(payload.get('error'), dict):
+                payload = payload['error']
             if isinstance(payload, dict):
                 raw_code = payload.get('code')
                 if isinstance(raw_code, str) and raw_code:
@@ -419,7 +423,8 @@ class ReadwiseBooksClient:
                 break
 
             try:
-                records = self.list_uploads(ids=pending)
+                batch = pending[:MAX_IDS_PER_REQUEST]
+                records = self.list_uploads(ids=batch, limit=len(batch))
             except ReadwiseRateLimitError as exc:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -433,9 +438,10 @@ class ReadwiseBooksClient:
                 if isinstance(uid, int):
                     statuses[uid] = record
 
-            pending = [
+            # Unfinished uploads go to the back so every batch gets its turn.
+            pending = pending[len(batch):] + [
                 uid
-                for uid in pending
+                for uid in batch
                 if statuses.get(uid, {}).get('upload_status') not in ('ready', 'failed')
             ]
             if progress_callback:
