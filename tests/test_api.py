@@ -73,27 +73,35 @@ def make_mock_handler(state: MockReadwiseState):
             self.end_headers()
             self.wfile.write(raw)
 
+        def _send_error(
+            self,
+            status: int,
+            code: str,
+            message: str,
+            extra_headers: dict[str, str] | None = None,
+        ):
+            error = {'code': code, 'message': message, 'details': []}
+            self._send_json(status, {'error': error}, extra_headers=extra_headers)
+
         def _check_auth(self) -> bool:
             if state.auth_override_status is not None:
                 code = 'unauthenticated' if state.auth_override_status == 401 else 'forbidden'
-                self._send_json(
+                self._send_error(
                     state.auth_override_status,
-                    {'code': code, 'message': f'Mock auth error {state.auth_override_status}'},
+                    code,
+                    f'Mock auth error {state.auth_override_status}',
                 )
                 return False
             auth = self.headers.get('Authorization', '')
             if auth != f'Token {state.expected_token}':
-                self._send_json(
-                    401,
-                    {'code': 'unauthenticated', 'message': 'Invalid token'},
-                )
+                self._send_error(401, 'unauthenticated', 'Invalid token')
                 return False
             return True
 
         def do_GET(self):  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path != '/books/api/v1/uploads':
-                self._send_json(404, {'code': 'not_found', 'message': 'Not found'})
+                self._send_error(404, 'not_found', 'Not found')
                 return
             if not self._check_auth():
                 return
@@ -101,9 +109,10 @@ def make_mock_handler(state: MockReadwiseState):
             with state.lock:
                 if state.rate_limit_once_on_poll:
                     state.rate_limit_once_on_poll = False
-                    self._send_json(
+                    self._send_error(
                         429,
-                        {'code': 'rate_limited', 'message': 'Too many requests'},
+                        'rate_limited',
+                        'Request was throttled. Expected available in 1 second.',
                         extra_headers={'Retry-After': '0'},
                     )
                     return
@@ -111,8 +120,12 @@ def make_mock_handler(state: MockReadwiseState):
                 qs = urllib.parse.parse_qs(parsed.query)
                 if 'ids' in qs:
                     req_ids = [int(x) for x in qs['ids'][0].split(',') if x]
+                    if len(req_ids) > 100:
+                        self._send_error(400, 'invalid_request', 'Too many ids')
+                        return
                 else:
                     req_ids = sorted(state.uploads.keys(), reverse=True)
+                req_ids = req_ids[: int(qs.get('limit', ['40'])[0])]
 
                 results = []
                 for uid in req_ids:
@@ -156,9 +169,10 @@ def make_mock_handler(state: MockReadwiseState):
                 with state.lock:
                     if state.rate_limit_once_on_start:
                         state.rate_limit_once_on_start = False
-                        self._send_json(
+                        self._send_error(
                             429,
-                            {'code': 'rate_limited', 'message': 'Hourly upload limit reached'},
+                            'rate_limited',
+                            'You can start 120 uploads per hour. Try again in 1 min.',
                             extra_headers={'Retry-After': '42'},
                         )
                         return
@@ -258,7 +272,7 @@ def make_mock_handler(state: MockReadwiseState):
                 self._send_json(200, {'results': out})
                 return
 
-            self._send_json(404, {'code': 'not_found', 'message': 'Unknown path'})
+            self._send_error(404, 'not_found', 'Unknown path')
 
         def do_PUT(self):  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
@@ -413,6 +427,36 @@ class TestReadwiseBooksClient(unittest.TestCase):
             )
         self.assertEqual(result['upload_status'], 'processing')
 
+    def _add_processing_uploads(self, count: int) -> list[int]:
+        ids = list(range(1, count + 1))
+        for uid in ids:
+            self.state.uploads[uid] = {
+                'id': uid,
+                'file_name': f'{uid}.epub',
+                'upload_status': 'processing',
+                'expires_at': '2026-12-13T12:30:00Z',
+                'book': None,
+                'created': '2026-12-13T12:00:00Z',
+                'updated': '2026-12-13T12:00:00Z',
+            }
+        return ids
+
+    def test_poll_more_uploads_than_one_request_allows(self):
+        client = ReadwiseBooksClient('valid-token', base_url=self.api_base)
+        ids = self._add_processing_uploads(120)
+        statuses = client.poll_uploads(ids, timeout_seconds=5.0, poll_interval=0.01)
+        self.assertEqual(sorted(statuses), ids)
+        self.assertEqual({s['upload_status'] for s in statuses.values()}, {'ready'})
+
+    def test_poll_checks_every_upload_while_others_stay_processing(self):
+        client = ReadwiseBooksClient('valid-token', base_url=self.api_base)
+        self.state.poll_sequence = ['processing']
+        ids = self._add_processing_uploads(120)
+        for uid in ids[100:]:
+            self.state.uploads[uid]['upload_status'] = 'ready'
+        statuses = client.poll_uploads(ids, timeout_seconds=0.5, poll_interval=0.01)
+        self.assertEqual([statuses[uid]['upload_status'] for uid in ids[100:]], ['ready'] * 20)
+
     def test_rate_limit_on_start_uploads(self):
         client = ReadwiseBooksClient('valid-token', base_url=self.api_base)
         self.state.rate_limit_once_on_start = True
@@ -420,6 +464,10 @@ class TestReadwiseBooksClient(unittest.TestCase):
             client.start_uploads([{'file_name': 'Book.epub', 'size': 123}])
         self.assertEqual(ctx.exception.status_code, 429)
         self.assertEqual(ctx.exception.retry_after, 42.0)
+        self.assertEqual(ctx.exception.code, 'rate_limited')
+        self.assertEqual(
+            ctx.exception.message, 'You can start 120 uploads per hour. Try again in 1 min.'
+        )
 
     def test_item_level_errors_and_s3_failure(self):
         client = ReadwiseBooksClient('valid-token', base_url=self.api_base)

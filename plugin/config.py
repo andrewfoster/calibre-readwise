@@ -19,6 +19,7 @@ from qt.core import (
 
 from .api import (
     DEFAULT_API_BASE_URL,
+    MAX_UPLOADS_PER_HOUR,
     SHELF_OPTIONS,
     VALID_SHELVES,
     ReadwiseAPIError,
@@ -107,7 +108,8 @@ class ConfigWidget(QWidget):
         options_form.addRow('Tag uploaded books in Calibre:', self.sent_tag_edit)
 
         limits_note = QLabel(
-            'Readwise Books API limits: up to 500 MB per EPUB file and 10 uploads per hour.',
+            'Readwise Books API limits: up to 500 MB per EPUB file and '
+            f'{MAX_UPLOADS_PER_HOUR} uploads per hour.',
             self,
         )
         limits_note.setWordWrap(True)
